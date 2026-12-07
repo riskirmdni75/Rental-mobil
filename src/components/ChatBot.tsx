@@ -1,35 +1,43 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import { sanitizeInput, rateLimiter, escapeHtml } from "@/lib/utils";
+import { 
+  generateResponse, 
+  WELCOME_MESSAGE, 
+  QUICK_REPLIES, 
+  type QuickReply 
+} from "@/lib/chatbot-responses";
 
 interface Message {
-  id: number;
+  id: string;
   text: string;
   sender: "user" | "bot";
   timestamp: Date;
 }
 
-interface QuickReply {
-  id: string;
-  text: string;
-  response: string;
-}
+// Rate limit config
+const RATE_LIMIT_MAX = 10; // 10 messages
+const RATE_LIMIT_WINDOW = 60000; // per minute
 
 export default function ChatBot() {
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputValue, setInputValue] = useState("");
   const [isTyping, setIsTyping] = useState(false);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
   const [isInitialized, setIsInitialized] = useState(false);
+  const [rateLimitHit, setRateLimitHit] = useState(false);
+  
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   // Initialize messages on client side only
   useEffect(() => {
     if (!isInitialized) {
       setMessages([
         {
-          id: 1,
-          text: "Halo! Selamat datang di RentalMobil. Saya asisten virtual Anda. Ada yang bisa saya bantu?",
+          id: "welcome-1",
+          text: WELCOME_MESSAGE,
           sender: "bot",
           timestamp: new Date(),
         },
@@ -38,190 +46,134 @@ export default function ChatBot() {
     }
   }, [isInitialized]);
 
-  const quickReplies: QuickReply[] = [
-    {
-      id: "1",
-      text: "🚗 Lihat Mobil",
-      response: "Kami memiliki berbagai pilihan mobil premium:\n\n• BMW 3 Series (Luxury) - Rp 1.2M/hari\n• Mercedes C-Class (Luxury) - Rp 1.5M/hari\n• Toyota Fortuner (SUV) - Rp 800K/hari\n• Honda CR-V (SUV) - Rp 700K/hari\n• Toyota Alphard (MPV) - Rp 1.8M/hari\n• Hyundai Staria (MPV) - Rp 900K/hari\n\nScroll ke bawah untuk melihat detail lengkap setiap mobil!",
-    },
-    {
-      id: "2",
-      text: "💰 Info Harga",
-      response: "Harga rental kami sangat kompetitif:\n\n📋 Rental Harian: Mulai dari Rp 300K\n📅 Rental Mingguan: Diskon 10%\n🗓️ Rental Bulanan: Diskon 20%\n👨‍✈️ Dengan Supir: +Rp 200K/hari\n\nSemua harga sudah termasuk asuransi!\n\nMau booking sekarang?",
-    },
-    {
-      id: "3",
-      text: "📋 Syarat Rental",
-      response: "Syarat untuk rental mobil:\n\n✅ KTP Asli\n✅ SIM A yang masih berlaku\n✅ Deposit sesuai jenis mobil\n✅ Minimal usia 21 tahun\n✅ Pengalaman menyetir min. 1 tahun\n\nUntuk rental dengan supir, hanya perlu KTP saja!",
-    },
-    {
-      id: "4",
-      text: "📞 Hubungi Kami",
-      response: "Hubungi kami melalui:\n\n📱 WhatsApp: +62 812-3456-7890\n📧 Email: info@rentalmobil.com\n📍 Alamat: Jakarta, Indonesia\n⏰ Layanan: 24/7\n\nTim kami siap membantu Anda kapan saja!",
-    },
-  ];
-
-  const scrollToBottom = () => {
+  // Auto-scroll to bottom
+  const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  };
+  }, []);
 
   useEffect(() => {
     scrollToBottom();
-  }, [messages]);
+  }, [messages, scrollToBottom]);
 
-  const handleSend = async (text?: string) => {
-    const messageText = text || inputValue.trim();
+  // Focus input when chat opens
+  useEffect(() => {
+    if (isOpen && inputRef.current) {
+      inputRef.current.focus();
+    }
+  }, [isOpen]);
+
+  // Add bot message
+  const addBotMessage = useCallback((text: string) => {
+    const botMessage: Message = {
+      id: `bot-${Date.now()}`,
+      text: escapeHtml(text),
+      sender: "bot",
+      timestamp: new Date(),
+    };
+    setMessages((prev) => [...prev, botMessage]);
+  }, []);
+
+  // Handle send message
+  const handleSend = useCallback(async (text?: string) => {
+    const messageText = (text || inputValue).trim();
+    
+    // Validation
     if (!messageText) return;
+    if (messageText.length > 500) {
+      addBotMessage("Pesan terlalu panjang. Maksimal 500 karakter.");
+      return;
+    }
 
-    // Add user message
+    // Rate limiting
+    if (!rateLimiter.check("chatbot", RATE_LIMIT_MAX, RATE_LIMIT_WINDOW)) {
+      if (!rateLimitHit) {
+        setRateLimitHit(true);
+        addBotMessage(
+          "Anda telah mencapai batas pesan. Silakan tunggu sebentar atau hubungi kami langsung di WhatsApp: +62 812-3456-7890"
+        );
+        setTimeout(() => setRateLimitHit(false), RATE_LIMIT_WINDOW);
+      }
+      return;
+    }
+
+    // Sanitize and add user message
+    const sanitized = sanitizeInput(messageText);
     const userMessage: Message = {
-      id: Date.now(),
-      text: messageText,
+      id: `user-${Date.now()}`,
+      text: escapeHtml(sanitized),
       sender: "user",
       timestamp: new Date(),
     };
+    
     setMessages((prev) => [...prev, userMessage]);
     setInputValue("");
     setIsTyping(true);
 
-    // Simulate bot thinking
-    setTimeout(() => {
-      const botResponse = generateResponse(messageText);
-      const botMessage: Message = {
-        id: Date.now() + 1,
-        text: botResponse,
-        sender: "bot",
-        timestamp: new Date(),
-      };
-      setMessages((prev) => [...prev, botMessage]);
+    // Simulate bot thinking delay
+    await new Promise(resolve => setTimeout(resolve, 800));
+
+    try {
+      const botResponse = generateResponse(sanitized);
+      addBotMessage(botResponse);
+    } catch (error) {
+      console.error("ChatBot error:", error);
+      addBotMessage(
+        "Maaf, terjadi kesalahan. Silakan coba lagi atau hubungi kami langsung."
+      );
+    } finally {
       setIsTyping(false);
-    }, 1000);
-  };
-
-  const generateResponse = (input: string): string => {
-    const lowerInput = input.toLowerCase();
-
-    // Keywords matching
-    if (
-      lowerInput.includes("harga") ||
-      lowerInput.includes("biaya") ||
-      lowerInput.includes("tarif") ||
-      lowerInput.includes("price")
-    ) {
-      return "Harga rental kami sangat terjangkau!\n\n📋 Rental Harian: Mulai dari Rp 300K\n📅 Rental Mingguan: Diskon 10%\n🗓️ Rental Bulanan: Diskon 20%\n👨‍✈️ Dengan Supir: +Rp 200K/hari\n\nSemua harga sudah termasuk asuransi dan BBM pertama. Mau booking?";
     }
+  }, [inputValue, addBotMessage, rateLimitHit]);
 
-    if (
-      lowerInput.includes("mobil") ||
-      lowerInput.includes("car") ||
-      lowerInput.includes("kendaraan") ||
-      lowerInput.includes("armada")
-    ) {
-      return "Kami punya berbagai pilihan mobil premium:\n\n🏆 Luxury: BMW 3 Series, Mercedes C-Class\n🚙 SUV: Toyota Fortuner, Honda CR-V\n👨‍👩‍👧‍👦 MPV: Toyota Alphard, Hyundai Staria\n\nSemua mobil dalam kondisi prima dan terawat!\n\nMobil mana yang Anda minati?";
-    }
-
-    if (
-      lowerInput.includes("booking") ||
-      lowerInput.includes("pesan") ||
-      lowerInput.includes("sewa") ||
-      lowerInput.includes("rental")
-    ) {
-      return "Proses booking sangat mudah!\n\n1️⃣ Pilih mobil yang Anda inginkan\n2️⃣ Tentukan tanggal rental\n3️⃣ Isi data diri\n4️⃣ Lakukan pembayaran\n5️⃣ Mobil siap digunakan!\n\nHubungi kami di:\n📱 WhatsApp: +62 812-3456-7890\n📧 Email: info@rentalmobil.com";
-    }
-
-    if (
-      lowerInput.includes("syarat") ||
-      lowerInput.includes("ketentuan") ||
-      lowerInput.includes("requirement")
-    ) {
-      return "Syarat rental mobil:\n\n✅ KTP Asli\n✅ SIM A yang masih berlaku\n✅ Deposit sesuai jenis mobil\n✅ Minimal usia 21 tahun\n✅ Pengalaman menyetir min. 1 tahun\n\nUntuk rental dengan supir, hanya perlu KTP!\n\nAda pertanyaan lain?";
-    }
-
-    if (
-      lowerInput.includes("lokasi") ||
-      lowerInput.includes("alamat") ||
-      lowerInput.includes("dimana") ||
-      lowerInput.includes("location")
-    ) {
-      return "Kami melayani di:\n\n📍 Jakarta dan sekitarnya\n📍 Bandung\n📍 Surabaya\n📍 Bali\n📍 Dan 50+ kota lainnya!\n\n🚗 Layanan antar-jemput tersedia\n✈️ Penjemputan bandara tersedia\n\nDi kota mana Anda butuh mobil?";
-    }
-
-    if (
-      lowerInput.includes("supir") ||
-      lowerInput.includes("driver") ||
-      lowerInput.includes("sopir")
-    ) {
-      return "Kami menyediakan 2 opsi:\n\n🔑 Lepas Kunci (Self Drive)\nAnda yang mengemudi sendiri\n\n👨‍✈️ Dengan Supir (With Driver)\nSupir profesional +Rp 200K/hari\n\nSupir kami:\n✅ Berpengalaman\n✅ Ramah & profesional\n✅ Mengenal rute dengan baik\n\nMau dengan supir atau lepas kunci?";
-    }
-
-    if (
-      lowerInput.includes("promo") ||
-      lowerInput.includes("diskon") ||
-      lowerInput.includes("discount") ||
-      lowerInput.includes("special")
-    ) {
-      return "🎉 PROMO SPESIAL BULAN INI!\n\n💫 Diskon 20% untuk rental mingguan\n💫 Diskon 30% untuk rental bulanan\n💫 Gratis antar-jemput area Jakarta\n💫 Free upgrade mobil (syarat & ketentuan berlaku)\n\n⏰ Promo terbatas! Booking sekarang juga!\n\nMau manfaatkan promo?";
-    }
-
-    if (
-      lowerInput.includes("kontak") ||
-      lowerInput.includes("hubungi") ||
-      lowerInput.includes("contact") ||
-      lowerInput.includes("telpon") ||
-      lowerInput.includes("whatsapp")
-    ) {
-      return "Hubungi kami:\n\n📱 WhatsApp: +62 812-3456-7890\n📧 Email: info@rentalmobil.com\n📞 Telepon: +62 21-1234-5678\n📍 Alamat: Jakarta, Indonesia\n\n⏰ Customer Service 24/7\n💬 Fast response!\n\nTunggu apalagi? Hubungi sekarang!";
-    }
-
-    if (
-      lowerInput.includes("jam") ||
-      lowerInput.includes("waktu") ||
-      lowerInput.includes("buka") ||
-      lowerInput.includes("operasional")
-    ) {
-      return "⏰ LAYANAN 24/7!\n\nKami buka setiap hari, 24 jam non-stop!\n\n🌞 Pagi (06:00-12:00): Normal rate\n🌆 Sore (12:00-18:00): Normal rate\n🌙 Malam (18:00-06:00): Normal rate\n\nCustomer service siap membantu kapan saja!\n\nMau booking sekarang?";
-    }
-
-    if (
-      lowerInput.includes("asuransi") ||
-      lowerInput.includes("insurance") ||
-      lowerInput.includes("kecelakaan")
-    ) {
-      return "🛡️ PROTEKSI LENGKAP!\n\nSemua mobil kami sudah diasuransikan:\n\n✅ Asuransi All Risk\n✅ Perlindungan penumpang\n✅ 24/7 roadside assistance\n✅ Ganti mobil jika bermasalah\n\nAnda bisa rental dengan tenang!\n\nAda pertanyaan lain tentang asuransi?";
-    }
-
-    if (
-      lowerInput.includes("terima kasih") ||
-      lowerInput.includes("thank") ||
-      lowerInput.includes("makasih")
-    ) {
-      return "Sama-sama! 😊\n\nSenang bisa membantu Anda!\n\nJika ada pertanyaan lain atau ingin booking, jangan ragu hubungi kami ya!\n\n📱 WhatsApp: +62 812-3456-7890\n\nSelamat mencari mobil yang tepat! 🚗✨";
-    }
-
-    if (
-      lowerInput.includes("halo") ||
-      lowerInput.includes("hai") ||
-      lowerInput.includes("hello") ||
-      lowerInput.includes("hi")
-    ) {
-      return "Halo! 👋\n\nSelamat datang di RentalMobil!\n\nAda yang bisa saya bantu?\n\nAnda bisa:\n• Lihat daftar mobil\n• Tanya harga\n• Info syarat rental\n• Promo terbaru\n• Atau tanya apapun!\n\nSilakan pilih quick reply di bawah atau ketik pertanyaan Anda! 😊";
-    }
-
-    // Default response
-    return "Terima kasih atas pertanyaan Anda! 😊\n\nMaaf, saya belum bisa menjawab pertanyaan tersebut dengan spesifik.\n\nAnda bisa:\n1️⃣ Pilih quick reply di bawah\n2️⃣ Hubungi langsung via WhatsApp: +62 812-3456-7890\n3️⃣ Email: info@rentalmobil.com\n\nTim kami siap membantu 24/7!";
-  };
-
-  const handleQuickReply = (reply: QuickReply) => {
+  // Handle quick reply
+  const handleQuickReply = useCallback((reply: QuickReply) => {
     handleSend(reply.text);
-  };
+  }, [handleSend]);
+
+  // Handle form submit
+  const handleSubmit = useCallback((e: React.FormEvent) => {
+    e.preventDefault();
+    handleSend();
+  }, [handleSend]);
+
+  // Handle input change with validation
+  const handleInputChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const value = e.target.value;
+    if (value.length <= 500) {
+      setInputValue(value);
+    }
+  }, []);
+
+  // Memoize quick replies to prevent re-renders
+  const quickRepliesElements = useMemo(() => (
+    <div className="p-3 border-t border-white/10 bg-black/30">
+      <p className="text-xs text-gray-400 mb-2 uppercase tracking-wide">
+        Quick Replies:
+      </p>
+      <div className="grid grid-cols-2 gap-2">
+        {QUICK_REPLIES.map((reply) => (
+          <button
+            key={reply.id}
+            onClick={() => handleQuickReply(reply)}
+            disabled={isTyping || rateLimitHit}
+            className="text-xs bg-gray-800 hover:bg-blue-600 text-gray-300 hover:text-white px-3 py-2 rounded-md transition border border-white/10 hover:border-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
+            aria-label={`Quick reply: ${reply.text}`}
+          >
+            {reply.text}
+          </button>
+        ))}
+      </div>
+    </div>
+  ), [handleQuickReply, isTyping, rateLimitHit]);
 
   return (
     <>
       {/* Chat Button */}
       <button
         onClick={() => setIsOpen(!isOpen)}
-        className="fixed bottom-6 right-6 z-50 bg-gradient-to-br from-blue-500 to-blue-700 text-white p-4 rounded-full shadow-2xl hover:shadow-blue-500/50 hover:scale-110 transition-all duration-300"
-        aria-label="Open chat"
+        className="fixed bottom-6 right-6 z-50 bg-gradient-to-br from-blue-500 to-blue-700 text-white p-4 rounded-full shadow-2xl hover:shadow-blue-500/50 hover:scale-110 transition-all duration-300 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
+        aria-label={isOpen ? "Close chat" : "Open chat"}
+        aria-expanded={isOpen}
       >
         {isOpen ? (
           <svg
@@ -229,6 +181,7 @@ export default function ChatBot() {
             fill="none"
             stroke="currentColor"
             viewBox="0 0 24 24"
+            aria-hidden="true"
           >
             <path
               strokeLinecap="round"
@@ -243,6 +196,7 @@ export default function ChatBot() {
             fill="none"
             stroke="currentColor"
             viewBox="0 0 24 24"
+            aria-hidden="true"
           >
             <path
               strokeLinecap="round"
@@ -262,7 +216,11 @@ export default function ChatBot() {
 
       {/* Chat Window */}
       {isOpen && (
-        <div className="fixed bottom-24 right-6 z-50 w-96 max-w-[calc(100vw-3rem)] h-[600px] max-h-[calc(100vh-8rem)] bg-gradient-to-b from-gray-900 to-black border border-white/20 rounded-lg shadow-2xl flex flex-col overflow-hidden animate-fadeIn">
+        <div 
+          className="fixed bottom-24 right-6 z-50 w-96 max-w-[calc(100vw-3rem)] h-[600px] max-h-[calc(100vh-8rem)] bg-gradient-to-b from-gray-900 to-black border border-white/20 rounded-lg shadow-2xl flex flex-col overflow-hidden animate-fadeIn"
+          role="dialog"
+          aria-label="Chat assistant"
+        >
           {/* Header */}
           <div className="bg-gradient-to-r from-blue-600 to-blue-700 p-4 flex items-center justify-between">
             <div className="flex items-center gap-3">
@@ -276,7 +234,8 @@ export default function ChatBot() {
             </div>
             <button
               onClick={() => setIsOpen(false)}
-              className="text-white hover:bg-white/20 p-2 rounded-full transition"
+              className="text-white hover:bg-white/20 p-2 rounded-full transition focus:outline-none focus:ring-2 focus:ring-white"
+              aria-label="Close chat"
             >
               <svg
                 className="w-5 h-5"
@@ -295,7 +254,7 @@ export default function ChatBot() {
           </div>
 
           {/* Messages */}
-          <div className="flex-1 overflow-y-auto p-4 space-y-4">
+          <div className="flex-1 overflow-y-auto p-4 space-y-4" role="log" aria-live="polite">
             {messages.map((message) => (
               <div
                 key={message.id}
@@ -310,9 +269,10 @@ export default function ChatBot() {
                       : "bg-gray-800 text-gray-100 border border-white/10"
                   }`}
                 >
-                  <p className="text-sm whitespace-pre-line leading-relaxed">
-                    {message.text}
-                  </p>
+                  <p 
+                    className="text-sm whitespace-pre-line leading-relaxed"
+                    dangerouslySetInnerHTML={{ __html: message.text }}
+                  />
                   <span className="text-xs opacity-70 mt-1 block">
                     {message.timestamp.toLocaleTimeString("id-ID", {
                       hour: "2-digit",
@@ -322,6 +282,8 @@ export default function ChatBot() {
                 </div>
               </div>
             ))}
+            
+            {/* Typing indicator */}
             {isTyping && (
               <div className="flex justify-start">
                 <div className="bg-gray-800 border border-white/10 rounded-lg p-3">
@@ -339,47 +301,41 @@ export default function ChatBot() {
                 </div>
               </div>
             )}
+            
+            {/* Rate limit warning */}
+            {rateLimitHit && (
+              <div className="flex justify-center">
+                <div className="bg-red-900/20 border border-red-500/30 text-red-400 text-xs px-3 py-2 rounded-lg">
+                  Rate limit reached. Please wait.
+                </div>
+              </div>
+            )}
+            
             <div ref={messagesEndRef} />
           </div>
 
           {/* Quick Replies */}
-          <div className="p-3 border-t border-white/10 bg-black/30">
-            <p className="text-xs text-gray-400 mb-2 uppercase tracking-wide">
-              Quick Replies:
-            </p>
-            <div className="grid grid-cols-2 gap-2">
-              {quickReplies.map((reply) => (
-                <button
-                  key={reply.id}
-                  onClick={() => handleQuickReply(reply)}
-                  className="text-xs bg-gray-800 hover:bg-blue-600 text-gray-300 hover:text-white px-3 py-2 rounded-md transition border border-white/10 hover:border-blue-500"
-                >
-                  {reply.text}
-                </button>
-              ))}
-            </div>
-          </div>
+          {quickRepliesElements}
 
           {/* Input */}
           <div className="p-4 border-t border-white/10 bg-black/50">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleSend();
-              }}
-              className="flex gap-2"
-            >
+            <form onSubmit={handleSubmit} className="flex gap-2">
               <input
+                ref={inputRef}
                 type="text"
                 value={inputValue}
-                onChange={(e) => setInputValue(e.target.value)}
+                onChange={handleInputChange}
                 placeholder="Ketik pesan Anda..."
-                className="flex-1 bg-gray-800 text-white px-4 py-3 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 border border-white/10"
+                disabled={isTyping || rateLimitHit}
+                maxLength={500}
+                className="flex-1 bg-gray-800 text-white px-4 py-3 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 border border-white/10 disabled:opacity-50 disabled:cursor-not-allowed"
+                aria-label="Message input"
               />
               <button
                 type="submit"
-                disabled={!inputValue.trim()}
-                className="bg-blue-600 text-white px-4 py-3 rounded-lg hover:bg-blue-700 transition disabled:opacity-50 disabled:cursor-not-allowed"
+                disabled={!inputValue.trim() || isTyping || rateLimitHit}
+                className="bg-blue-600 text-white px-4 py-3 rounded-lg hover:bg-blue-700 transition disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-blue-500"
+                aria-label="Send message"
               >
                 <svg
                   className="w-5 h-5"
@@ -396,6 +352,9 @@ export default function ChatBot() {
                 </svg>
               </button>
             </form>
+            <div className="text-xs text-gray-500 mt-1 text-right">
+              {inputValue.length}/500
+            </div>
           </div>
         </div>
       )}
